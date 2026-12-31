@@ -330,6 +330,71 @@ final class ClientTest extends TestCase
         }
     }
 
+    public function testUnknownDatasetFamilyAccessAndErrorCodeAreKept(): void
+    {
+        $summary = [
+            'id' => 'moon-landings',
+            'title' => 'Moon Landings',
+            'description' => 'Not a real dataset',
+            'schema_family' => 'lunar',
+            'access' => 'invite_only',
+            'fields' => ['id'],
+            'updated_at' => '2026-12-31',
+        ];
+        $transport = new MockTransport([
+            new HttpResponse(200, [], json_encode(['datasets' => [$summary]], JSON_THROW_ON_ERROR)),
+            new HttpResponse(200, [], '{"rows":[{"id":"m1"}],"next_cursor":null,"preview_limited":true}'),
+            new HttpResponse(409, [], '{"error":"moon_closed","message":"Come back later."}'),
+        ]);
+
+        $client = new Client(token: 'dfs_token', transport: $transport);
+
+        $this->assertSame([$summary], $client->listDatasets());
+
+        $page = $client->queryDataset('moon-landings');
+        $this->assertSame([['id' => 'm1']], $page['rows']);
+        $this->assertTrue($page['preview_limited']);
+
+        try {
+            $client->exportDataset('moon-landings', 'csv');
+            $this->fail('Expected DataForStartupsException');
+        } catch (DataForStartupsException $e) {
+            $this->assertSame('moon_closed', $e->getErrorCode());
+            $this->assertSame('Come back later.', $e->getMessage());
+        }
+    }
+
+    public function testQueryAllHandsOverEarlierRowsBeforeRowLimitReachedWithResetsAt(): void
+    {
+        $transport = new MockTransport([
+            new HttpResponse(200, [], '{"rows":[{"id":"a1"},{"id":"a2"}],"next_cursor":"cursor_2"}'),
+            new HttpResponse(402, [], json_encode([
+                'error' => 'row_limit_reached',
+                'message' => 'You used the 10,000 rows of this month.',
+                'resets_at' => '2027-01-01T00:00:00.000Z',
+            ], JSON_THROW_ON_ERROR)),
+        ]);
+
+        $client = new Client(token: 'dfs_token', transport: $transport);
+        $ids = [];
+
+        try {
+            foreach ($client->queryAll('angel-investors') as $row) {
+                $ids[] = $row['id'];
+            }
+            $this->fail('Expected PaymentRequiredException');
+        } catch (PaymentRequiredException $e) {
+            $this->assertSame(['a1', 'a2'], $ids);
+            $this->assertSame('row_limit_reached', $e->getErrorCode());
+            $this->assertSame('You used the 10,000 rows of this month.', $e->getMessage());
+            $this->assertSame('2027-01-01T00:00:00.000Z', $e->resetsAt);
+            $this->assertSame('2027-01-01T00:00:00.000Z', $e->getResetsAt());
+            $this->assertNull($e->getCheckoutUrl());
+            $json = json_decode(json_encode($e, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
+            $this->assertSame('2027-01-01T00:00:00.000Z', $json['resets_at']);
+        }
+    }
+
     public function testInvalidRequest400AndNotFound404(): void
     {
         $transport = new MockTransport([

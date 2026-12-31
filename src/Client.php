@@ -23,7 +23,7 @@ class Client
     public const DEFAULT_TIMEOUT = 30.0;
     public const DEFAULT_MAX_RETRIES = 2;
     public const DEFAULT_MAX_RETRY_DELAY = 10.0;
-    public const SDK_VERSION = '1.0.0';
+    public const SDK_VERSION = '0.2.0';
 
     private const RETRYABLE_STATUS_CODES = [429, 502, 503, 504];
     private const TOKEN_ENV_VARS = [
@@ -110,6 +110,8 @@ class Client
     /**
      * List all available datasets.
      *
+     * `access` is `free`, or `paid` when the Free plan gets only 25 rows of the dataset.
+     *
      * @return list<array<string, mixed>>
      */
     public function listDatasets(): array
@@ -141,7 +143,8 @@ class Client
      * Query a single page of rows from a dataset.
      *
      * @param array<string, mixed> $request Optional keys: filters, sort, limit, cursor.
-     * @return array<string, mixed> Contains 'rows' and 'next_cursor'.
+     * @return array<string, mixed> Contains 'rows' and 'next_cursor', and 'preview_limited' when the
+     *                              Free plan sees only 25 rows of the dataset.
      */
     public function queryDataset(string $dataset, array $request = []): array
     {
@@ -164,6 +167,10 @@ class Client
      *
      * Continues paging whenever `next_cursor` is non-empty and differs from
      * the previous `cursor`, even if `rows` on a page is empty.
+     *
+     * Every row counts towards your month. Keep each row as it arrives: when a later page fails,
+     * `iterator_to_array()` throws and drops the rows it had collected, while a `foreach` has already
+     * handed them to you.
      *
      * @param array<string, mixed> $request Optional keys: filters, sort, limit, cursor.
      * @return Generator<int, array<string, mixed>>
@@ -215,7 +222,7 @@ class Client
     }
 
     /**
-     * Download a previously generated export by its export ID.
+     * Download a previously generated export by its export ID. The link works for 15 minutes and 3 downloads.
      */
     public function downloadExport(string $exportId): string
     {
@@ -375,6 +382,7 @@ class Client
         $errorCode = null;
         $message = null;
         $checkoutUrl = null;
+        $resetsAt = null;
 
         if ($response->body !== '') {
             $decoded = json_decode($response->body, true);
@@ -382,6 +390,7 @@ class Client
                 $errorCode = $this->nonEmptyString($decoded['error'] ?? null);
                 $message = $this->nonEmptyString($decoded['message'] ?? null);
                 $checkoutUrl = $this->nonEmptyString($decoded['checkout_url'] ?? null);
+                $resetsAt = $this->nonEmptyString($decoded['resets_at'] ?? null);
             }
         }
 
@@ -402,6 +411,7 @@ class Client
                 $errorCode ?? 'payment_required',
                 $checkoutUrl !== null ? $this->sanitize($checkoutUrl) : null,
                 $sanitizedBody,
+                resetsAt: $resetsAt !== null ? $this->sanitize($resetsAt) : null,
             ),
             429 => new RateLimitException(
                 $safeMessage,
